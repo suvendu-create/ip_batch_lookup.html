@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+    <meta charset="UTF-ag">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IP Batch Lookup Tool</title>
+    <!-- Load Tailwind CSS from CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Configure Tailwind to use Inter font -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                },
+            },
+        };
+    </script>
+    <style>
+        .result-success {
+            color: #16a34a; /* Tailwind green-600 */
+        }
+        .result-error {
+            color: #dc2626; /* Tailwind red-600 */
+        }
+        textarea {
+            height: 200px;
+        }
+    </style>
+</head>
+<body class="h-full bg-gray-100 flex items-center justify-center font-sans p-6">
+
+    <!-- Main Application Card -->
+    <div class="w-full max-w-4xl bg-white rounded-xl shadow-2xl p-8">
+        <h1 class="text-3xl font-bold text-center text-gray-800 mb-6">
+            IP Batch Lookup Tool
+        </h1>
+        
+        <!-- Instructions -->
+        <div class="bg-blue-50 border-l-4 border-blue-400 p-4 mb-8 rounded-r-lg">
+            <h3 class="font-bold text-blue-800">How to use:</h3>
+            <ol class="list-decimal list-inside text-blue-700 mt-2 space-y-1">
+                <li>Open your Excel file on OneDrive or desktop.</li>
+                <li>Select and copy the `Device Name` and `IP Address` columns.</li>
+                <li>Paste the data into the **Input** box below.</li>
+                <li>Click the **"Find Owners"** button.</li>
+                <li>Copy the data from the **Output** box and paste it back into Excel.</li>
+            </ol>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <!-- Input Section -->
+            <div>
+                <label for="batch-input" class="block text-lg font-medium text-gray-700 mb-2">
+                    Input (Paste from Excel)
+                </label>
+                <textarea 
+                    id="batch-input" 
+                    placeholder="Example:
+ABC   10.1.20.20
+EFG   192.168.1.15"
+                    class="w-full p-3 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono text-sm"
+                ></textarea>
+            </div>
+            
+            <!-- Result Section -->
+            <div>
+                <label for="batch-output" class="block text-lg font-medium text-gray-700 mb-2">
+                    Output (Copy back to Excel)
+                </label>
+                <textarea 
+                    id="batch-output" 
+                    readonly
+                    placeholder="Results will appear here..."
+                    class="w-full p-3 border border-gray-300 rounded-lg shadow-sm bg-gray-50 focus:outline-none font-mono text-sm"
+                ></textarea>
+            </div>
+        </div>
+
+        <!-- Button Section -->
+        <div class="mt-6 flex flex-col md:flex-row gap-4">
+             <button 
+                id="lookup-button"
+                class="w-full md:w-1/2 bg-blue-600 text-white font-bold py-3 px-4 rounded-lg shadow-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-all duration-200"
+            >
+                Find Owners
+            </button>
+            <button 
+                id="copy-button"
+                class="w-full md:w-1/2 bg-gray-600 text-white font-bold py-3 px-4 rounded-lg shadow-md hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2 transition-all duration-200"
+            >
+                Copy Results to Clipboard
+            </button>
+        </div>
+        <div id="copy-success" class="text-center text-green-600 font-medium mt-4 h-6"></div>
+    </div>
+
+    <script>
+        // --- 1. The Lab Ownership Database ---
+        // This is the SAME database as your other file.
+        // Make sure to keep it updated in both files.
+        const labDatabase = [
+            {
+                start: "192.168.1.1",
+                end: "192.168.1.255",
+                owner: "Alice Smith (R&D Lab)"
+            },
+            {
+                start: "192.168.2.1",
+                end: "192.168.2.100",
+                owner: "Bob Johnson (QA Lab)"
+            },
+            {
+                start: "10.0.0.1",
+                end: "10.0.1.255",
+                owner: "Chandra Gupta (Dev Lab)"
+            },
+            {
+                start: "172.16.5.1",
+                end: "172.16.5.20",
+                owner: "Alice Smith (R&D Satellite Lab)"
+            },
+            {
+                start: "10.10.10.1",
+                end: "10.10.10.255",
+                owner: "Security Operations Center (SOC)"
+            },
+            {
+                start: "10.1.20.1",     // Added this range for your example
+                end: "10.1.20.255",
+                owner: "Example Lab (Sales)"
+            }
+        ];
+
+        // --- 2. The Core Logic (Helper Functions) ---
+
+        /**
+         * Converts an IP address string into a 32-bit integer for correct comparison.
+         */
+        function ipToInt(ip) {
+            return ip.split('.')
+                .reduce((int, octet) => (int << 8) + parseInt(octet, 10), 0) >>> 0;
+        }
+
+        /**
+         * Checks if an IP address string is in a valid format.
+         */
+        function isValidIpFormat(ip) {
+            if (!ip) return false;
+            const regex = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
+            return regex.test(ip.trim());
+        }
+
+        /**
+         * Finds the owner for a single IP.
+         * Returns the owner name or a default message.
+         */
+        function getOwnerForIP(ip) {
+            if (!isValidIpFormat(ip)) {
+                return "Invalid IP Format";
+            }
+            
+            const inputIpInt = ipToInt(ip);
+            
+            for (const lab of labDatabase) {
+                const startInt = ipToInt(lab.start);
+                const endInt = ipToInt(lab.end);
+
+                if (inputIpInt >= startInt && inputIpInt <= endInt) {
+                    return lab.owner; // Found a match
+                }
+            }
+            
+            return "IP is invalid (Not found in range)"; // Not found
+        }
+
+        // --- 3. Main Batch Processing Function ---
+
+        function processBatch() {
+            const inputData = document.getElementById('batch-input').value;
+            const outputTextarea = document.getElementById('batch-output');
+            
+            const lines = inputData.split('\n'); // Split data by new line
+            const results = [];
+            
+            // Add a header for the output
+            results.push("Device Name\tIP Address\tLab Owner");
+
+            for (const line of lines) {
+                if (line.trim() === "") continue; // Skip empty lines
+                
+                const lineTrimmed = line.trim();
+                
+                // Regex to find an IP address at the end of the line
+                const ipRegex = /(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/;
+                const match = lineTrimmed.match(ipRegex);
+
+                let deviceName = "N/A";
+                let ipAddress = "";
+                
+                if (match) {
+                    // Found an IP at the end of the line
+                    ipAddress = match[0];
+                    // Device name is everything before the IP
+                    deviceName = lineTrimmed.substring(0, match.index).trim();
+                    if (deviceName === "") {
+                        deviceName = "N/A";
+                    }
+                } else {
+                    // No IP found, maybe the line is just an IP?
+                    if (isValidIpFormat(lineTrimmed)) {
+                        ipAddress = lineTrimmed;
+                    } else {
+                        // Or just a device name?
+                        deviceName = lineTrimmed;
+                        ipAddress = ""; // Will result in "Invalid IP Format"
+                    }
+                }
+                
+                const owner = getOwnerForIP(ipAddress);
+                
+                // Recreate the tab-separated format for pasting back to Excel
+                results.push(`${deviceName}\t${ipAddress}\t${owner}`);
+            }
+            
+            // Join all result lines with a new line
+            outputTextarea.value = results.join('\n');
+            document.getElementById('copy-success').textContent = ""; // Clear success message
+        }
+        
+        // --- 4. Clipboard and Event Listeners ---
+        
+        function copyResults() {
+            const outputTextarea = document.getElementById('batch-output');
+            outputTextarea.select();
+            
+            try {
+                // This is the most reliable method for iFrames
+                document.execCommand('copy');
+                
+                // Show success message
+                const successMsg = document.getElementById('copy-success');
+                successMsg.textContent = "Copied to clipboard!";
+                setTimeout(() => { successMsg.textContent = ""; }, 3000);
+                
+            } catch (err) {
+                console.error('Failed to copy text: ', err);
+                const successMsg = document.getElementById('copy-success');
+                successMsg.textContent = "Copy failed. Please copy manually.";
+                successMsg.classList.add('result-error');
+            }
+        }
+
+        const lookupButton = document.getElementById('lookup-button');
+        const copyButton = document.getElementById('copy-button');
+
+        lookupButton.addEventListener('click', processBatch);
+        copyButton.addEventListener('click', copyResults);
+
+    </script>
+</body>
+</html>
